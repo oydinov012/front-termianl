@@ -1,140 +1,210 @@
-import React, { useEffect } from 'react';
-import { Box, Typography } from '@mui/material';
+import React, { useEffect, useRef, useState } from 'react';
+import type { NanoEvent, Theme } from '../types';
 
-// ==========================================
-// 🟢 PROPS INTERFACE (Ma'lumotlar turlari)
-// ==========================================
-interface NanoEditorProps {
-  fileName: string;                                          // Ochilgan fayl nomi
-  content: string;                                           // Backenddan kelgan va tahrirlanayotgan eski/yangi matn
-  setContent: (value: string) => void;                       // Dashboarddagi nanoContent stateni yangilovchi funksiya
-  textAreaRef: React.RefObject<HTMLTextAreaElement | null>;  // Kursor fokusini ushlab turuvchi ref
+export interface NanoSaveResult {
+  ok: boolean;
+  message: string;
 }
 
-export const NanoEditor: React.FC<NanoEditorProps> = ({ fileName, content, setContent, textAreaRef }) => {
-  
-  // ==========================================
-  // 🎯 AVTO-FOKUS & KURSORNI OXIRIGA OLIB O'TISH
-  // ==========================================
+interface NanoEditorProps {
+  file: NanoEvent;
+  theme: Theme;
+  fontSize: number;
+  onSave: (content: string) => Promise<NanoSaveResult>;
+  onClose: () => void;
+}
+
+const COLORS = {
+  dark: { bg: '#0A0A0A', fg: '#E0E0E0', barBg: '#E0E0E0', barFg: '#0A0A0A', err: '#FF5555' },
+  light: { bg: '#FAFAF7', fg: '#1E1E1E', barBg: '#1E1E1E', barFg: '#FAFAF7', err: '#C62828' },
+};
+
+const SHORTCUTS: [string, string][] = [
+  ['^O', 'Saqlash'],
+  ['^X', 'Chiqish'],
+  ['^K', 'Qatorni kesish'],
+  ['^U', 'Joylash'],
+];
+
+export const NanoEditor: React.FC<NanoEditorProps> = ({ file, theme, fontSize, onSave, onClose }) => {
+  const c = COLORS[theme] ?? COLORS.dark;
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const [content, setContent] = useState(file.content ?? '');
+  const [savedContent, setSavedContent] = useState(file.content ?? '');
+  const [status, setStatus] = useState<{ text: string; error?: boolean }>(() => {
+    if (!file.writable) return { text: '[ File is unwritable ]', error: true };
+    if (!file.exists) return { text: '[ New File ]' };
+    return { text: `[ Read ${(file.content ?? '').split('\n').length} lines ]` };
+  });
+  const [askExit, setAskExit] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const cutBuffer = useRef('');
+
+  const modified = content !== savedContent;
+
   useEffect(() => {
-    if (textAreaRef.current) {
-      // Oyna render bo'lishi bilan foydalanuvchi klaviaturada yozishni boshlashi mumkin
-      textAreaRef.current.focus();
-      
-      // 🔥 TO'G'RILANDI: Kontent haqiqatda yuklanganidan keyin kursorni oxiriga suramiz
-      const length = content.length;
-      textAreaRef.current.setSelectionRange(length, length);
+    const ta = textRef.current;
+    if (ta) {
+      ta.focus();
+      ta.setSelectionRange(0, 0);
     }
-    // 💡 content o'zgarganda (ya'ni backenddan ma'lumot kelib tushganda) ham kursor to'g'ri joylashadi
-  }, [textAreaRef, content]); 
+  }, []);
 
-  // ==========================================
-  // ⌨️ TAB KLAVISHI BOSILGANDAGI MANTIQ (Fokus qochib ketishini oldini olish)
-  // ==========================================
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Tab') {
-      e.preventDefault(); // Brauzer fokusini keyingi elementga o'tkazib yubormaslik
-
-      const textarea = e.currentTarget;
-      const start = textarea.selectionStart; // Kursorgacha bo'lgan matn chegarasi
-      const end = textarea.selectionEnd;     // Kursordan keyingi matn chegarasi
-
-      // Haqiqiy Linux terminali kabi 4 ta bo'shliq qo'shamiz
-      const tabSpace = "    "; 
-      const newContent = content.substring(0, start) + tabSpace + content.substring(end);
-      
-      // Dashboarddagi asosiy stateni yangilaymiz (Eski ma'lumot yo'qolmaydi)
-      setContent(newContent);
-
-      // Kursor joylashuvini aynan o'sha tab qo'shilgan joyda ushlab qolamiz
-      setTimeout(() => {
-        if (textarea) {
-          textarea.selectionStart = textarea.selectionEnd = start + tabSpace.length;
-        }
-      }, 0);
+  const save = async (): Promise<boolean> => {
+    if (saving) return false;
+    setSaving(true);
+    try {
+      const res = await onSave(content);
+      setStatus({ text: res.message, error: !res.ok });
+      if (res.ok) setSavedContent(content);
+      return res.ok;
+    } finally {
+      setSaving(false);
     }
   };
 
-  // ==========================================
-  // ✍️ ODDIY MATN KIRITILGANDA KURSORNI NAZORAT QILISH
-  // ==========================================
-  const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const textarea = e.target;
-    const selectionStart = textarea.selectionStart;
-    const selectionEnd = textarea.selectionEnd;
+  /** Matnni kursor joyiga qo'yadi (brauzer undo tarixini saqlagan holda) */
+  const insertAtCursor = (ta: HTMLTextAreaElement, text: string) => {
+    ta.focus();
+    if (!document.execCommand('insertText', false, text)) {
+      ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, 'end');
+      setContent(ta.value);
+    }
+  };
 
-    // Asosiy stateni yangilash
-    setContent(textarea.value);
+  const cutLine = (ta: HTMLTextAreaElement) => {
+    const value = ta.value;
+    const pos = ta.selectionStart;
+    const start = value.lastIndexOf('\n', pos - 1) + 1;
+    let end = value.indexOf('\n', pos);
+    end = end === -1 ? value.length : end + 1;
+    cutBuffer.current = value.slice(start, end);
+    ta.setSelectionRange(start, end);
+    if (!document.execCommand('delete')) {
+      ta.setRangeText('', start, end, 'start');
+      setContent(ta.value);
+    }
+  };
 
-    // 🔴 ESKI MA'LUMOTLAR USTIGA YOZILGANDA KURSOR SAKRAB KETMASLIGI UCHUN:
-    setTimeout(() => {
-      if (textAreaRef.current) {
-        textAreaRef.current.setSelectionRange(selectionStart, selectionEnd);
+  const handleKeyDown = async (e: React.KeyboardEvent) => {
+    const ta = textRef.current;
+    if (!ta) return;
+    const key = e.key.toLowerCase();
+
+    // "Save modified buffer?" savoli
+    if (askExit) {
+      e.preventDefault();
+      if (key === 'y') {
+        if (await save()) onClose();
+        else setAskExit(false);
+      } else if (key === 'n') {
+        onClose();
+      } else if ((e.ctrlKey && key === 'c') || key === 'escape') {
+        setAskExit(false);
+        setStatus({ text: '[ Cancelled ]' });
       }
-    }, 0);
+      return;
+    }
+
+    if (e.ctrlKey && !e.altKey) {
+      if (key === 'o' || key === 's') {
+        e.preventDefault();
+        save();
+      } else if (key === 'x') {
+        e.preventDefault();
+        if (modified) setAskExit(true);
+        else onClose();
+      } else if (key === 'k') {
+        e.preventDefault();
+        cutLine(ta);
+      } else if (key === 'u') {
+        e.preventDefault();
+        if (cutBuffer.current) insertAtCursor(ta, cutBuffer.current);
+      }
+      return;
+    }
+
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      insertAtCursor(ta, '\t');
+    }
   };
 
-  // ==========================================
-  // 🎨 VIZUAL INTERFEYS (UI Render)
-  // ==========================================
-  return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', bgcolor: '#000' }}>
-      
-      {/* 🔝 NANO YUQORI SARLAVHASI (GNU Nano Visual Bar) */}
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', px: 1, py: 0.3, bgcolor: '#1A1A1A', borderBottom: '1px solid #222' }}>
-        <Typography variant="caption" sx={{ color: '#FFF', fontFamily: 'monospace', fontSize: '0.75rem' }}>
-          GNU nano 5.0
-        </Typography>
-        <Typography variant="caption" sx={{ color: '#FFF', fontFamily: 'monospace', fontSize: '0.75rem', fontWeight: 'bold' }}>
-          Fayl: {fileName}
-        </Typography>
-        <Typography variant="caption" sx={{ color: '#39FF14', fontFamily: 'monospace', fontSize: '0.75rem' }}>
-          Tahrirlashda
-        </Typography>
-      </Box>
+  const bar = (text: React.ReactNode, extra?: React.CSSProperties) => (
+    <div style={{ background: c.barBg, color: c.barFg, padding: '1px 8px', whiteSpace: 'pre', ...extra }}>{text}</div>
+  );
 
-      {/* 📝 MATN YOZISH MAYDONI (Textarea) */}
+  return (
+    <div
+      onKeyDown={handleKeyDown}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        zIndex: 5,
+        display: 'flex',
+        flexDirection: 'column',
+        background: c.bg,
+        color: c.fg,
+        fontFamily: '"JetBrains Mono", "Fira Code", Menlo, Consolas, monospace',
+        fontSize,
+      }}
+    >
+      {bar(
+        <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <span>  GNU nano 7.2</span>
+          <span>{file.display}</span>
+          <span>{modified ? 'Modified  ' : '          '}</span>
+        </span>
+      )}
+
       <textarea
-        ref={textAreaRef}
-        value={content}                      // 👈 Dashboarddan kelayotgan (eski ma'lumotlarni saqlagan) kontent
-        onChange={handleTextChange}          // 👈 Kursorni sakratmaydigan yangi funksiya
-        onKeyDown={handleKeyDown}            // 👈 Tab tugmasini boshqaruvchi funksiya
+        ref={textRef}
+        value={content}
+        onChange={(e) => setContent(e.target.value)}
+        spellCheck={false}
+        autoCapitalize="off"
+        autoCorrect="off"
         style={{
           flex: 1,
-          backgroundColor: '#000',
-          color: '#FFF',
+          background: c.bg,
+          color: c.fg,
           border: 'none',
           outline: 'none',
           resize: 'none',
-          padding: '12px',
-          fontFamily: '"JetBrains Mono", "Fira Code", monospace',
-          fontSize: '0.9rem',
-          lineHeight: '1.5',
+          padding: '6px 8px',
+          font: 'inherit',
+          lineHeight: 1.4,
+          tabSize: 4,
+          caretColor: c.fg,
         }}
-        placeholder="Fayl bo'sh. Matn yozishni boshlashingiz mumkin..."
       />
 
-      {/* 📥 LINUX USLUBIDAGI PASTKI STATUS PANEL (Shortcuts) */}
-      <Box sx={{ bgcolor: '#FFF', color: '#000', display: 'flex', gap: 4, px: 1, py: 0.4, fontSize: '0.75rem', fontFamily: 'monospace', fontWeight: 'bold' }}>
-        
-        {/* 💾 Ctrl + O -> Saqlash haqida ko'rsatma */}
-        <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
-          <Typography variant="caption" sx={{ fontWeight: 900, bgcolor: '#000', color: '#FFF', px: 0.4, py: 0.1, borderRadius: '2px', fontSize: '0.65rem' }}>
-            ^O
-          </Typography> 
-          Saqlash (WriteOut)
-        </Box>
-        
-        {/* ❌ Ctrl + X -> Chiqish haqida ko'rsatma */}
-        <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
-          <Typography variant="caption" sx={{ fontWeight: 900, bgcolor: '#000', color: '#FFF', px: 0.4, py: 0.1, borderRadius: '2px', fontSize: '0.65rem' }}>
-            ^X
-          </Typography> 
-          Chiqish (Exit)
-        </Box>
-      </Box>
+      {/* Holat qatori */}
+      <div style={{ textAlign: 'center', minHeight: '1.4em' }}>
+        {askExit ? (
+          bar('Save modified buffer?   Y Yes   N No   ^C Cancel', { textAlign: 'left' })
+        ) : status.text ? (
+          <span
+            style={{
+              background: status.error ? c.err : c.barBg,
+              color: status.error ? '#FFF' : c.barFg,
+              padding: '0 6px',
+            }}
+          >
+            {saving ? '[ Saqlanmoqda... ]' : status.text}
+          </span>
+        ) : null}
+      </div>
 
-    </Box>
+      {/* Qisqa tugmalar */}
+      <div style={{ display: 'flex', gap: 24, padding: '2px 8px 4px', flexWrap: 'wrap' }}>
+        {SHORTCUTS.map(([k, label]) => (
+          <span key={k}>
+            <span style={{ background: c.barBg, color: c.barFg, padding: '0 2px' }}>{k}</span> {label}
+          </span>
+        ))}
+      </div>
+    </div>
   );
 };
 
