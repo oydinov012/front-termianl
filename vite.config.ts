@@ -33,4 +33,7 @@ export default defineConfig({
 
   // File types to support raw imports. Never add .css, .tsx, or .ts files to this.
   assetsInclude: ['**/*.svg', '**/*.csv'],
+
+  // Backend CORS_ALLOWED_ORIGINS da http://localhost:5174 ruxsat etilgan
+  server: { port: 5174, strictPort: true },
 })

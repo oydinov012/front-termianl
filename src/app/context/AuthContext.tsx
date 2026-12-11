@@ -51,57 +51,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     checkAuth();
   }, []);
 
+  // Tokenlarni saqlab, profilni yuklaydi (profil kelmasa ham kirishni to'smaydi)
+  const startSession = async (access: string, refresh: string, username: string) => {
+    localStorage.setItem('access_token', access);
+    localStorage.setItem('refresh_token', refresh);
+    try {
+      const profileResponse = await api.get<User[]>('/api/profile/');
+      if (profileResponse.data && profileResponse.data.length > 0) {
+        setUser(profileResponse.data[0]);
+      } else {
+        console.warn("Ogohlantirish: Backend profil massivini bo'sh qaytardi!");
+        setUser({ username } as User);
+      }
+    } catch (profileErr) {
+      console.error('Token olindi, lekin profil yuklashda xato ketdi:', profileErr);
+      setUser({ username } as User);
+    }
+  };
+
   // ==========================================
   // 🚀 LOGIN JARAYONI (Tizimga kirish)
   // ==========================================
   const login = async (username: string, password: string) => {
-    try {
-      // 1. Backenddan tokenlarni olish
-      const response = await api.post<LoginResponse>('/api/auth/login/', { username, password });
-      const { access, refresh } = response.data;
-
-      // 2. Tokenlarni brauzer xotirasiga yozish
-      localStorage.setItem('access_token', access);
-      localStorage.setItem('refresh_token', refresh);
-
-      // 3. Foydalanuvchi profil ma'lumotlarini so'rash
-      try {
-        const profileResponse = await api.get<User[]>('/api/profile/');
-        
-        if (profileResponse.data && profileResponse.data.length > 0) {
-          // Profil muvaffaqiyatli kelgan bo'lsa, stateni yangilaymiz
-          setUser(profileResponse.data[0]);
-        } else {
-          console.warn("Ogohlantirish: Backend profil massivini bo'sh qaytardi!");
-          // Agar login muvaffaqiyatli bo'lsa-yu, profil bo'sh kelsa, o'tishni to'smaymiz
-          setUser({ username: username } as User);
-        }
-      } catch (profileErr) {
-        console.error("Token olindi, lekin profil yuklashda xato ketdi:", profileErr);
-        // Profil yuklanmasa ham, foydalanuvchi baribir login bo'lgan hisoblanadi
-        setUser({ username: username } as User);
-      }
-
-    } catch (error) {
-      console.error('Login funksiyasida xatolik:', error);
-      throw error; // Xatolikni Login.tsx komponentiga otamiz (u yerda catch ushlaydi)
-    }
+    const response = await api.post<LoginResponse>('/api/auth/login/', { username, password });
+    await startSession(response.data.access, response.data.refresh, username);
   };
 
   // ==========================================
   // 📝 REGISTER JARAYONI (Ro'yxatdan o'tish)
   // ==========================================
   const register = async (username: string, email: string, password: string) => {
-    try {
-      // 1. Ro'yxatdan o'tkazish so'rovi
-      await api.post('/api/auth/register/', { username, email, password });
-      // 2. Ro'yxatdan o'tgan zahoti avtomatik login qildirish
+    const response = await api.post<Partial<LoginResponse>>('/api/auth/register/', { username, email, password });
+    const { access, refresh } = response.data;
+    if (access && refresh) {
+      // Backend register javobida tokenlarni qaytaradi: qayta login so'rovi shart emas
+      await startSession(access, refresh, username);
+    } else {
       await login(username, password);
-    } catch (error) {
-      console.error('Ro\'yxatdan o\'tishda xatolik:', error);
-      console.log(error);
-      
-      throw error;
     }
   };
 

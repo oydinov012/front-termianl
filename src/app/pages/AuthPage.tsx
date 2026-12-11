@@ -45,6 +45,14 @@ export default function AuthPage() {
       }
       navigate('/');
     } catch (err: any) {
+      if (!err.response) {
+        setError(
+          err.code === 'ECONNABORTED'
+            ? 'Server javob bermadi (timeout). Keyinroq qayta urinib ko\'ring.'
+            : 'Serverga ulanib bo\'lmadi. Internet yoki server holatini tekshiring.'
+        );
+        return;
+      }
       setError(
         err.response?.data?.detail ||
         err.response?.data?.username?.[0] ||

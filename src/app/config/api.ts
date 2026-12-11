@@ -1,7 +1,13 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 
-// Backend manzili: .env faylida VITE_API_URL=https://api.linux1.uz bilan o'zgartiriladi
-export const API_BASE_URL = (import.meta.env.VITE_API_URL || 'https://api.linux1.uz').replace(/\/+$/, '');
+// Backend manzili faqat .env faylidagi VITE_API_URL dan olinadi.
+// Lokal: VITE_API_URL=http://localhost:8000
+// Production: VITE_API_URL=http://<SERVER_IP>:8000 (yoki https://domen)
+const envApiUrl = import.meta.env.VITE_API_URL as string | undefined;
+if (!envApiUrl) {
+  console.error("VITE_API_URL .env faylida ko'rsatilmagan! So'rovlar joriy sayt manziliga ketadi.");
+}
+export const API_BASE_URL = (envApiUrl || '').replace(/\/+$/, '');
 
 const ACCESS_KEY = 'access_token';
 const REFRESH_KEY = 'refresh_token';
@@ -25,6 +31,8 @@ export const tokens = {
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
+  // Server javob bermasa so'rov cheksiz osilib qolmasligi uchun
+  timeout: 15000,
   headers: { 'Content-Type': 'application/json' },
 });
 
